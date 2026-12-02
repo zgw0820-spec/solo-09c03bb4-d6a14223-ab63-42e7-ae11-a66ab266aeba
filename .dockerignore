@@ -1,0 +1,10 @@
+.git
+.gitignore
+__pycache__/
+*.pyc
+.pytest_cache/
+data/
+examples/data/
+examples/local_weights/
+tests/
+README.md

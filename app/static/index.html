@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>泵站振动预测 · 联合训练平台</title>
+<style>
+  :root { --bd:#d9dee7; --bg:#f5f7fa; --ok:#1a7f4b; --warn:#b26a00; --err:#b3261e; --pri:#1f5fbf; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+         background:var(--bg); color:#1c2430; }
+  header { background:#123b6e; color:#fff; padding:16px 24px; }
+  header h1 { margin:0; font-size:20px; }
+  header p { margin:6px 0 0; font-size:13px; opacity:.85; }
+  main { max-width:1180px; margin:20px auto; padding:0 16px; display:grid;
+         grid-template-columns: 1fr 1fr; gap:16px; }
+  .card { background:#fff; border:1px solid var(--bd); border-radius:10px; padding:16px; }
+  .card.full { grid-column: 1 / -1; }
+  h2 { font-size:15px; margin:0 0 12px; display:flex; align-items:center; gap:8px; }
+  h2 .pill { font-size:12px; font-weight:400; padding:2px 8px; border-radius:99px; }
+  .pill.open { background:#e3f0ff; color:var(--pri); }
+  .pill.sealed { background:#e9f7ef; color:var(--ok); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { border-bottom:1px solid var(--bd); padding:7px 8px; text-align:left; }
+  th { color:#5a6b82; font-weight:600; white-space:nowrap; }
+  td.mono, .mono { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; }
+  tr.superseded td { color:#98a2b3; text-decoration:line-through; }
+  form label { display:block; font-size:12px; color:#5a6b82; margin:8px 0 3px; }
+  input,select { width:100%; padding:7px 9px; border:1px solid var(--bd); border-radius:6px; font-size:13px; }
+  button { margin-top:12px; padding:8px 16px; border:0; border-radius:6px;
+           background:var(--pri); color:#fff; font-size:13px; cursor:pointer; }
+  button.secondary { background:#eef2f7; color:#1c2430; border:1px solid var(--bd); }
+  button.danger { background:var(--err); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .row2 { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  #toast { position:fixed; right:20px; bottom:20px; max-width:420px; display:flex;
+           flex-direction:column; gap:8px; z-index:10; }
+  .toast { padding:10px 14px; border-radius:8px; font-size:13px; color:#fff;
+           box-shadow:0 4px 14px rgba(0,0,0,.18); white-space:pre-wrap; }
+  .toast.ok { background:var(--ok); } .toast.err { background:var(--err); }
+  .toast.warn { background:var(--warn); } .toast.info { background:var(--pri); }
+  .muted { color:#8a94a6; font-size:12px; }
+  .kv { display:grid; grid-template-columns:110px 1fr; gap:4px 10px; font-size:13px; }
+  .kv b { color:#5a6b82; font-weight:600; }
+  .tag-accepted { color:var(--ok); } .tag-superseded { color:#98a2b3; }
+  .reason { color:var(--err); }
+  details summary { cursor:pointer; font-size:13px; color:var(--pri); }
+  .smallbtn { margin:0; padding:4px 10px; font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>泵站振动预测模型 · 联合训练平台</h1>
+  <p>巡检样本留站，仅上报同结构权重；同站取最大修订号，至少两站方可发布，按样本数加权平均。</p>
+</header>
+<main>
+  <section class="card">
+    <h2>当前轮次 <span id="curPill" class="pill">—</span></h2>
+    <div class="kv" id="curMeta"><span class="muted">加载中…</span></div>
+    <p style="margin-top:12px">
+      <a id="dlCurrent"><button type="button" class="secondary smallbtn">下载本轮起始权重 (.npz)</button></a>
+      <button type="button" class="smallbtn" onclick="loadAll()">刷新状态</button>
+    </p>
+  </section>
+
+  <section class="card">
+    <h2>站点上报</h2>
+    <form id="uploadForm">
+      <div class="row2">
+        <div><label>轮次号（须为当前开放轮次）</label><input name="round_no" id="fRound" required></div>
+        <div><label>站号 station_id</label><input name="station_id" placeholder="如 PS-01" required></div>
+      </div>
+      <div class="row2">
+        <div><label>修订号 revision（≥1，同站递增）</label><input name="revision" type="number" min="1" value="1" required></div>
+        <div><label>样本数 sample_count</label><input name="sample_count" type="number" min="1" value="100" required></div>
+      </div>
+      <label>本地权重文件（与起始权重同结构 .npz）</label>
+      <input name="weights" type="file" accept=".npz" required>
+      <button type="submit">提交上报</button>
+    </form>
+  </section>
+
+  <section class="card full">
+    <h2>本轮上报明细（同站最大修订号生效，其余标记 superseded）</h2>
+    <table><thead><tr>
+      <th>状态</th><th>站号</th><th>修订号</th><th>样本数</th><th>权重 SHA-256</th><th>文件</th><th>接纳时间</th><th>被取代时间</th>
+    </tr></thead><tbody id="reportBody"></tbody></table>
+    <p style="margin-top:14px">
+      <button id="btnPublish" onclick="publish()">封轮发布（加权平均并开启下一轮）</button>
+      <span class="muted" id="publishHint"></span>
+    </p>
+  </section>
+
+  <section class="card full">
+    <h2>历史轮次与发布来源</h2>
+    <table><thead><tr>
+      <th>轮次</th><th>状态</th><th>开启时间</th><th>封轮时间</th><th>上报/站点数</th><th>发布所用站号与修订（样本数）</th><th>权重</th>
+    </tr></thead><tbody id="roundBody"></tbody></table>
+  </section>
+
+  <section class="card full">
+    <h2>退回记录（错轮 / 同号异文 / 原样重传冲突等）</h2>
+    <table><thead><tr>
+      <th>时间</th><th>轮次</th><th>站号</th><th>修订号</th><th>原因码</th><th>说明</th>
+    </tr></thead><tbody id="rejectBody"></tbody></table>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+function toast(msg, kind="info") {
+  const el = document.createElement("div");
+  el.className = "toast " + kind;
+  el.textContent = msg;
+  $("toast").appendChild(el);
+  setTimeout(() => el.remove(), 6500);
+}
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  let body = null;
+  try { body = await res.json(); } catch (_) {}
+  if (!res.ok) {
+    const d = body && body.detail;
+    const msg = d ? (d.message || JSON.stringify(d)) : ("HTTP " + res.status);
+    const err = new Error(msg); err.body = body; throw err;
+  }
+  return body;
+}
+function short(s, n=14) { return s ? s.slice(0, n) + "…" : ""; }
+function esc(s) { return String(s ?? "").replace(/[&<>"]/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+
+async function loadAll() {
+  const s = await api("/api/state");
+  $("curPill").textContent = "第 " + s.current_round + " 轮 · " +
+    (s.current_status === "open" ? "开放中" : "已封轮");
+  $("curPill").className = "pill " + s.current_status;
+  $("fRound").value = s.current_round;
+  const latest = Object.values(s.latest_accepted);
+  const totalN = latest.reduce((a, r) => a + r.sample_count, 0);
+  $("curMeta").innerHTML =
+    `<b>当前开放轮次</b><span>第 ${s.current_round} 轮</span>` +
+    `<b>已接纳站点</b><span>${latest.length} 个（发布至少需要 2 个）</span>` +
+    `<b>合并样本总量</b><span>${totalN}</span>` +
+    (s.merge_delay ? `<b>合并延迟</b><span>${s.merge_delay}s（演示窗口内可交错更正）</span>` : "");
+  $("dlCurrent").href = "/api/rounds/current/weights";
+  $("btnPublish").disabled = s.current_status !== "open";
+  $("publishHint").textContent = latest.length < 2
+    ? "站点不足，发布会被拒绝且现场保留" : "满足发布条件";
+
+  $("reportBody").innerHTML = s.reports.length ? s.reports.map(r => `
+    <tr class="${r.status === "superseded" ? "superseded" : ""}">
+      <td class="tag-${r.status}">${r.status === "accepted" ? "已接纳" : "已被取代"}</td>
+      <td>${esc(r.station_id)}</td><td>${r.revision}</td><td>${r.sample_count}</td>
+      <td class="mono" title="${esc(r.weight_sha256)}">${short(r.weight_sha256)}</td>
+      <td class="mono">${esc(r.weight_file)}</td>
+      <td>${esc(r.created_at)}</td><td>${esc(r.superseded_at || "")}</td>
+    </tr>`).join("") : `<tr><td colspan="8" class="muted">暂无上报</td></tr>`;
+
+  $("roundBody").innerHTML = s.rounds.map(r => {
+    let src = '<span class="muted">—</span>';
+    if (r.source_summary) {
+      const z = r.source_summary;
+      src = `<details><summary>第 ${z.published_round} 轮 · ${z.stations.length} 站 / ${z.total_n} 样本</summary>
+        <div class="mono" style="margin-top:6px">${z.stations.map(x =>
+          esc(`${x.station_id} r${x.revision} (n=${x.sample_count})`)).join("<br>")}</div></details>`;
+    }
+    return `<tr><td>第 ${r.round_no} 轮</td>
+      <td>${r.status === "open" ? "开放中" : "已封轮"}</td>
+      <td>${esc(r.opened_at)}</td><td>${esc(r.sealed_at || "")}</td>
+      <td>${r.report_count} / ${r.station_count}</td><td>${src}</td>
+      <td><a href="/api/rounds/${r.round_no}/weights">下载</a></td></tr>`;
+  }).join("");
+
+  $("rejectBody").innerHTML = s.rejections.length ? s.rejections.map(x => `
+    <tr><td>${esc(x.created_at)}</td><td>${esc(x.round_no)}</td>
+    <td>${esc(x.station_id)}</td><td>${esc(x.revision)}</td>
+    <td class="reason mono">${esc(x.reason)}</td><td>${esc(x.detail)}</td></tr>`).join("")
+    : `<tr><td colspan="6" class="muted">暂无退回记录</td></tr>`;
+  return s;
+}
+
+$("uploadForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const fd = new FormData(ev.target);
+  try {
+    const r = await api(`/api/rounds/${fd.get("round_no")}/reports`,
+      { method: "POST", body: fd });
+    toast(r.message + `\n站 ${r.report.station_id} · 修订 ${r.report.revision}`, "ok");
+    ev.target.reset();
+    await loadAll();
+    $("fRound").value = (await api("/api/state")).current_round;
+  } catch (e) { toast("上报被退回：" + e.message, "err"); }
+});
+
+async function publish() {
+  $("btnPublish").disabled = true;
+  try {
+    const r = await api("/api/rounds/current/publish", { method: "POST" });
+    const used = r.summary.stations.map(x => `${x.station_id}(r${x.revision},n=${x.sample_count})`).join(" ");
+    toast(`发布成功：第 ${r.sealed_round} 轮封存，第 ${r.new_round} 轮已开启\n使用权重：${used}`, "ok");
+  } catch (e) { toast("发布失败（现场已保留，可重试）：" + e.message, "err"); }
+  finally { await loadAll(); }
+}
+loadAll().catch(e => toast("初始化失败：" + e.message, "err"));
+</script>
+</body>
+</html>

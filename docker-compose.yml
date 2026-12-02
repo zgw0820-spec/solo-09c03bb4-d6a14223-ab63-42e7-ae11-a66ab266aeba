@@ -1,0 +1,25 @@
+services:
+  fed-platform:
+    build: .
+    image: vib-fed-platform:1.0.0
+    container_name: vib-fed-platform
+    ports:
+      - "8000:8000"
+    volumes:
+      - fed_data:/data
+    environment:
+      # 演示用：发布合并保留 2 秒窗口，期间可在网页/客户端交错提交更正
+      FED_MERGE_DELAY: "2"
+      # 置 "1" 后下一次发布会在写盘前失败（用于失败重试演示），
+      # 失败一次后自动复位。运行中的容器也可用标志文件开启：
+      #   docker compose exec fed-platform touch /data/PUBLISH_FAIL_ONCE
+      FED_PUBLISH_FAIL_ONCE: "0"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/health',timeout=2).status==200 else 1)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  fed_data:
